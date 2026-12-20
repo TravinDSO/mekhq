@@ -44,6 +44,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.zip.GZIPInputStream;
 
 import mekhq.campaign.sync.CampaignSyncClient.Result;
@@ -65,7 +66,7 @@ class CampaignSyncClientTest {
     @BeforeEach
     void startServer() throws IOException {
         server = CampaignSyncServer.start(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
-              directory.resolve("server"), TOKEN);
+              directory.resolve("server"), TOKEN, List.of());
         serverUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
     }
 
