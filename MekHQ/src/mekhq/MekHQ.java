@@ -123,6 +123,7 @@ import mekhq.campaign.mission.scenarios.Scenario;
 import mekhq.campaign.mission.scenarios.ScenarioTemplate;
 import mekhq.campaign.mission.scenarios.ScenarioTemplate.BattlefieldControlType;
 import mekhq.campaign.personnel.Person;
+import mekhq.campaign.sync.CampaignSyncClient;
 import mekhq.campaign.unit.Unit;
 import mekhq.gui.CampaignGUI;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
@@ -170,6 +171,7 @@ public class MekHQ implements GameListener {
     // the actual campaign - this is where the good stuff is
     private CampaignController campaignController;
     private CampaignGUI campaignGUI;
+    private @Nullable CampaignSyncClient campaignSyncClient;
 
     private final IconPackage iconPackage = new IconPackage();
 
@@ -288,6 +290,7 @@ public class MekHQ implements GameListener {
      */
     public void restart() {
         deactivateCampaign();
+        campaignSyncClient = null;
         new StartupScreenPanel(this).getFrame().setVisible(true);
     }
 
@@ -480,6 +483,22 @@ public class MekHQ implements GameListener {
 
     public CampaignController getCampaignController() {
         return campaignController;
+    }
+
+    /**
+     * @return the connection to the campaign server the open campaign came from, or {@code null} if it was opened
+     *       from a local file
+     */
+    public @Nullable CampaignSyncClient getCampaignSyncClient() {
+        return campaignSyncClient;
+    }
+
+    /**
+     * @param campaignSyncClient the connection to the campaign server the open campaign came from, or {@code null}
+     *                           when a campaign is opened from a local file
+     */
+    public void setCampaignSyncClient(@Nullable CampaignSyncClient campaignSyncClient) {
+        this.campaignSyncClient = campaignSyncClient;
     }
 
     /**

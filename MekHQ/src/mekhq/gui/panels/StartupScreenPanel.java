@@ -73,6 +73,7 @@ import mekhq.campaign.Campaign;
 import mekhq.campaign.NewPlayerQuickstart;
 import mekhq.campaign.storyArc.StoryArc;
 import mekhq.campaign.storyArc.StoryArcStub;
+import mekhq.gui.CampaignSyncActions;
 import mekhq.gui.FileDialogs;
 import mekhq.gui.baseComponents.AbstractMHQPanel;
 import mekhq.gui.dialog.DataLoadingDialog;
@@ -188,6 +189,16 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         });
         findLastSaveFile(btnLoadLastCampaign);
 
+        MegaMekButton btnConnectToServer = new MegaMekButton(resources.getString("btnConnectToServer.text"),
+              UIComponents.MainMenuButton.getComp(),
+              true);
+        btnConnectToServer.addActionListener(evt -> {
+            final File file = CampaignSyncActions.connect(getFrame(), app);
+            if (file != null) {
+                startCampaign(file);
+            }
+        });
+
         MegaMekButton btnNewPlayerQuickstart = new MegaMekButton(resources.getString("btnNewPlayerQuickstart.text"),
               UIComponents.MainMenuButton.getComp(),
               true);
@@ -254,6 +265,8 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         btnLoadCampaign.setPreferredSize(minButtonDim);
         btnLoadLastCampaign.setMinimumSize(minButtonDim);
         btnLoadLastCampaign.setPreferredSize(minButtonDim);
+        btnConnectToServer.setMinimumSize(minButtonDim);
+        btnConnectToServer.setPreferredSize(minButtonDim);
         btnNewPlayerQuickstart.setMinimumSize(minButtonDim);
         btnNewPlayerQuickstart.setPreferredSize(minButtonDim);
         btnLoadStoryArc.setMinimumSize(minButtonDim);
@@ -296,6 +309,8 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         add(btnLoadCampaign, c);
         c.gridy++;
         add(btnLoadLastCampaign, c);
+        c.gridy++;
+        add(btnConnectToServer, c);
         c.gridy++;
         add(btnLoadStoryArc, c);
         c.gridy++;
@@ -391,6 +406,7 @@ public class StartupScreenPanel extends AbstractMHQPanel {
             }
             getFrame().dispose();
         } else {
+            app.setCampaignSyncClient(null); // a campaign pulled from a server that failed to open is not connected
             getFrame().setVisible(true); // return back to StartupScreen
         }
     }
