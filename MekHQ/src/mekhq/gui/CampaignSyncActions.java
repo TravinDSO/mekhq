@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.prefs.Preferences;
+import javax.swing.JCheckBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -62,60 +63,157 @@ import mekhq.gui.dialog.DataLoadingDialog;
  * the server's campaign into a local file and opens it like any other save; Push saves the open campaign to that file
  * and uploads it; Pull downloads the server's newest campaign and reopens it.
  *
+ * <p>Connecting never overwrites changes saved on this computer but not pushed without asking. A campaign that is
+ * already open can also be connected (File menu), so its next Push uploads it.</p>
+ *
  * <p>The network calls are short and run while the window shows a wait cursor.</p>
  */
 public final class CampaignSyncActions {
     private static final MMLogger LOGGER = MMLogger.create(CampaignSyncActions.class);
     private static final String RESOURCE_BUNDLE = "mekhq.resources.CampaignSync";
-    /** Where the last server address is remembered. The token is never stored. */
+    /** Where the last server address is remembered. */
     private static final String SERVER_PREFERENCE = "serverUri";
+    /** Where the token is remembered, only if the player ticks the box: user preferences are not encrypted. */
+    private static final String TOKEN_PREFERENCE = "token";
 
     private CampaignSyncActions() {
     }
 
     /**
-     * Asks for the server's address and token and pulls its campaign. If the server has no campaign yet, offers to
-     * upload one first. On success the connection is kept on {@code app} for Push and Pull.
+     * Asks for the server's address and token and opens its campaign. If the server has no campaign yet, offers to
+     * upload one first. If this computer has changes the server doesn't, asks which copy to keep. On success the
+     * connection is kept on {@code app} for Push and Pull.
      *
      * @param frame the window to show dialogs over
      * @param app   the running MekHQ
      *
-     * @return the pulled campaign file to load, or {@code null} if the player cancelled or it failed
+     * @return the campaign file to load, or {@code null} if the player cancelled or it failed
      */
     public static @Nullable File connect(JFrame frame, MekHQ app) {
-        Preferences preferences = Preferences.userNodeForPackage(CampaignSyncActions.class);
-        JTextField txtServer = new JTextField(preferences.get(SERVER_PREFERENCE, "https://"), 30);
-        JPasswordField txtToken = new JPasswordField(30);
-        JPanel panel = new JPanel(new GridLayout(0, 1));
-        panel.add(new JLabel(getTextAt(RESOURCE_BUNDLE, "connect.server")));
-        panel.add(txtServer);
-        panel.add(new JLabel(getTextAt(RESOURCE_BUNDLE, "connect.token")));
-        panel.add(txtToken);
-        int choice = JOptionPane.showConfirmDialog(frame, panel, getTextAt(RESOURCE_BUNDLE, "connect.title"),
-              JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (choice != JOptionPane.OK_OPTION) {
+        CampaignSyncClient client = askForServer(frame);
+        if (client == null) {
             return null;
         }
-
         frame.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
         try {
-            URI serverUri = URI.create(txtServer.getText().trim());
-            CampaignSyncClient client = new CampaignSyncClient(serverUri,
-                  new String(txtToken.getPassword()),
-                  localFileFor(serverUri));
-            if ((client.pull() == Result.EMPTY) && !uploadFirstCampaign(frame, client)) {
+            long serverRevision = client.fetchRevision();
+            if (serverRevision == 0) {
+                if (!uploadFirstCampaign(frame, client)) {
+                    return null;
+                }
+            } else if (client.hasUnpushedChanges() && (serverRevision != client.getRevision())) {
+                // Both copies changed: the player decides which one to keep
+                int choice = choose(frame,
+                      getFormattedTextAt(RESOURCE_BUNDLE, "connect.localChanges", client.getRevision(), serverRevision),
+                      "connect.keepLocal", "connect.useServer");
+                if (choice == 0) {
+                    client.keepLocalCampaign(serverRevision);
+                } else if ((choice != 1) || (client.pull() == Result.EMPTY)) {
+                    return null;
+                }
+            } else if (!client.hasUnpushedChanges() && (client.pull() == Result.EMPTY)) {
                 return null;
             }
-            preferences.put(SERVER_PREFERENCE, serverUri.toString());
             app.setCampaignSyncClient(client);
-            LOGGER.info("Connected to campaign server {} at revision {}", serverUri, client.getRevision());
+            LOGGER.info("Connected to campaign server at revision {}", client.getRevision());
             return client.getLocalFile().toFile();
-        } catch (IOException | IllegalArgumentException exception) {
+        } catch (IOException exception) {
             showError(frame, exception);
             return null;
         } finally {
             frame.setCursor(Cursor.getDefaultCursor());
         }
+    }
+
+    /**
+     * Connects the open campaign to a server, so Push uploads it. If the server already has a campaign, the player
+     * chooses between keeping the open campaign (the next Push replaces the server's) and opening the server's.
+     *
+     * @param gui the open campaign's window
+     * @param app the running MekHQ
+     */
+    public static void connectOpenCampaign(CampaignGUI gui, MekHQ app) {
+        JFrame frame = gui.getFrame();
+        CampaignSyncClient client = askForServer(frame);
+        if (client == null) {
+            return;
+        }
+        long serverRevision;
+        frame.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        try {
+            serverRevision = client.fetchRevision();
+        } catch (IOException exception) {
+            showError(frame, exception);
+            return;
+        } finally {
+            frame.setCursor(Cursor.getDefaultCursor());
+        }
+        if (serverRevision > 0) {
+            int choice = choose(frame,
+                  getFormattedTextAt(RESOURCE_BUNDLE, "connect.openCampaign", serverRevision, client.getRevision()),
+                  "connect.keepOpen", "connect.openServer");
+            if (choice == 1) {
+                app.setCampaignSyncClient(client);
+                pullAndReopen(gui, app, client);
+                return;
+            } else if (choice != 0) {
+                return;
+            }
+        }
+        client.keepLocalCampaign(serverRevision);
+        app.setCampaignSyncClient(client);
+        JOptionPane.showMessageDialog(frame, getFormattedTextAt(RESOURCE_BUNDLE, "connect.connected", serverRevision),
+              getTextAt(RESOURCE_BUNDLE, "connect.title"), JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /**
+     * Asks for the server's address and token, prefilled from the last connection.
+     *
+     * @return a client for that server, or {@code null} if the player cancelled or the address is not valid
+     */
+    private static @Nullable CampaignSyncClient askForServer(JFrame frame) {
+        Preferences preferences = Preferences.userNodeForPackage(CampaignSyncActions.class);
+        String savedToken = preferences.get(TOKEN_PREFERENCE, "");
+        JTextField txtServer = new JTextField(preferences.get(SERVER_PREFERENCE, "https://"), 30);
+        JPasswordField txtToken = new JPasswordField(savedToken, 30);
+        JCheckBox chkRemember = new JCheckBox(getTextAt(RESOURCE_BUNDLE, "connect.remember"), !savedToken.isEmpty());
+        JPanel panel = new JPanel(new GridLayout(0, 1));
+        panel.add(new JLabel(getTextAt(RESOURCE_BUNDLE, "connect.server")));
+        panel.add(txtServer);
+        panel.add(new JLabel(getTextAt(RESOURCE_BUNDLE, "connect.token")));
+        panel.add(txtToken);
+        panel.add(chkRemember);
+        int choice = JOptionPane.showConfirmDialog(frame, panel, getTextAt(RESOURCE_BUNDLE, "connect.title"),
+              JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) {
+            return null;
+        }
+        String token = new String(txtToken.getPassword());
+        try {
+            URI serverUri = URI.create(txtServer.getText().trim());
+            preferences.put(SERVER_PREFERENCE, serverUri.toString());
+            if (chkRemember.isSelected()) {
+                preferences.put(TOKEN_PREFERENCE, token);
+            } else {
+                preferences.remove(TOKEN_PREFERENCE);
+            }
+            return new CampaignSyncClient(serverUri, token, localFileFor(serverUri));
+        } catch (IllegalArgumentException exception) {
+            showError(frame, exception);
+            return null;
+        }
+    }
+
+    /**
+     * Asks the player to pick one of two choices or cancel.
+     *
+     * @return 0 for the first choice, 1 for the second, anything else for cancel
+     */
+    private static int choose(JFrame frame, String message, String firstKey, String secondKey) {
+        String[] options = { getTextAt(RESOURCE_BUNDLE, firstKey), getTextAt(RESOURCE_BUNDLE, secondKey),
+                             getTextAt(RESOURCE_BUNDLE, "connect.cancel") };
+        return JOptionPane.showOptionDialog(frame, message, getTextAt(RESOURCE_BUNDLE, "connect.title"),
+              JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[2]);
     }
 
     /**
@@ -168,6 +266,13 @@ public final class CampaignSyncActions {
             return;
         }
 
+        pullAndReopen(gui, app, client);
+    }
+
+    /**
+     * Downloads the server's newest campaign and reopens it in place of the open one.
+     */
+    private static void pullAndReopen(CampaignGUI gui, MekHQ app, CampaignSyncClient client) {
         Result result;
         gui.getFrame().setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
         try {
