@@ -252,6 +252,8 @@ public class MekHQMenuBar extends JMenuBar {
         menuSave.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK));
         menuFile.add(menuSave);
 
+        menuFile.add(createMenuItem("menuConnectToServer.text",
+              event -> CampaignSyncActions.connectOpenCampaign(getGui(), getApplication())));
         menuFile.add(createMenuItem("menuPushToServer.text",
               event -> CampaignSyncActions.push(getGui(), getApplication())));
         menuFile.add(createMenuItem("menuPullFromServer.text",

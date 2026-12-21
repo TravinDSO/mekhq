@@ -40,13 +40,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import megamek.MegaMek;
@@ -72,6 +76,9 @@ import mekhq.MHQConstants;
  * {@value #KEPT_REVISIONS} are kept, so an upload can never leave a half-written campaign and a bad one can be rolled
  * back by deleting it. Like {@link ServerStatusService}, it listens on the loopback address unless given a host, and is
  * meant to sit behind a web server that adds HTTPS.</p>
+ *
+ * <p>Web pages on the sites it is told to allow, such as a virtual tabletop, may call it from a browser: it answers
+ * their CORS checks and lets them read the {@code ETag}. Other sites' pages can't read its answers.</p>
  */
 public final class CampaignSyncServer {
     private static final MMLogger LOGGER = MMLogger.create(CampaignSyncServer.class);
@@ -80,6 +87,11 @@ public final class CampaignSyncServer {
     public static final String CAMPAIGN_PATH = "/campaign";
     /** The environment variable {@link #main(String...)} reads the token from, so it never shows in a process list. */
     public static final String TOKEN_VARIABLE = "MHQ_SYNC_TOKEN";
+    /**
+     * The environment variable {@link #main(String...)} reads the allowed web sites from, comma-separated, such as
+     * {@code https://vtt.example.com}. Optional.
+     */
+    public static final String ORIGINS_VARIABLE = "MHQ_SYNC_ORIGINS";
     /** How many uploads are kept on disk. */
     static final int KEPT_REVISIONS = 10;
     /** The largest campaign accepted, far above any real campaign, so a bad client can't fill the disk. */
@@ -87,6 +99,7 @@ public final class CampaignSyncServer {
 
     private static final Pattern CAMPAIGN_FILE = Pattern.compile("campaign\\.(\\d+)\\.cpnx\\.gz");
     private static final int HTTP_OK = 200;
+    private static final int HTTP_NO_CONTENT = 204;
     private static final int HTTP_BAD_REQUEST = 400;
     private static final int HTTP_UNAUTHORIZED = 401;
     private static final int HTTP_NOT_FOUND = 404;
@@ -102,30 +115,34 @@ public final class CampaignSyncServer {
     private final ExecutorService executor;
     private final Path directory;
     private final byte[] token;
+    private final Set<String> allowedOrigins;
     private long revision;
 
-    private CampaignSyncServer(HttpServer httpServer, ExecutorService executor, Path directory, String token)
-          throws IOException {
+    private CampaignSyncServer(HttpServer httpServer, ExecutorService executor, Path directory, String token,
+          Collection<String> allowedOrigins) throws IOException {
         this.httpServer = httpServer;
         this.executor = executor;
         this.directory = directory;
         this.token = token.getBytes(StandardCharsets.UTF_8);
+        this.allowedOrigins = Set.copyOf(allowedOrigins);
         this.revision = storedRevisions(directory).stream().mapToLong(Long::longValue).max().orElse(0);
     }
 
     /**
      * Starts the server.
      *
-     * @param address   where to listen, usually from {@link ServerStatusService#parseAddress(String)}
-     * @param directory where the campaign files are kept; created if missing
-     * @param token     the secret every request must carry
+     * @param address        where to listen, usually from {@link ServerStatusService#parseAddress(String)}
+     * @param directory      where the campaign files are kept; created if missing
+     * @param token          the secret every request must carry
+     * @param allowedOrigins the web sites whose pages may call the server from a browser, such as
+     *                       {@code https://vtt.example.com}; may be empty
      *
      * @return the running server
      *
      * @throws IOException if the directory can't be created or read, or the address can't be bound
      */
-    public static CampaignSyncServer start(InetSocketAddress address, Path directory, String token)
-          throws IOException {
+    public static CampaignSyncServer start(InetSocketAddress address, Path directory, String token,
+          Collection<String> allowedOrigins) throws IOException {
         if ((token == null) || token.isBlank()) {
             throw new IllegalArgumentException("a token is required");
         }
@@ -136,7 +153,8 @@ public final class CampaignSyncServer {
             thread.setDaemon(true);
             return thread;
         });
-        CampaignSyncServer server = new CampaignSyncServer(httpServer, executor, directory, token);
+        CampaignSyncServer server = new CampaignSyncServer(httpServer, executor, directory, token,
+              allowedOrigins);
         httpServer.setExecutor(executor);
         httpServer.createContext(CAMPAIGN_PATH, server::handle);
         httpServer.start();
@@ -177,6 +195,9 @@ public final class CampaignSyncServer {
                 exchange.sendResponseHeaders(HTTP_NOT_FOUND, NO_BODY);
                 return;
             }
+            if (answeredCorsPreflight(exchange)) {
+                return;
+            }
             if (!isAuthorized(exchange.getRequestHeaders().getFirst("Authorization"))) {
                 exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
                 exchange.sendResponseHeaders(HTTP_UNAUTHORIZED, NO_BODY);
@@ -193,6 +214,30 @@ public final class CampaignSyncServer {
                 }
             }
         }
+    }
+
+    /**
+     * Adds the CORS headers when the request comes from a page on an allowed site, and answers that site's preflight
+     * check, which a browser sends without the token before a request that carries it.
+     *
+     * @return {@code true} if the request was a preflight check and has been answered
+     */
+    private boolean answeredCorsPreflight(HttpExchange exchange) throws IOException {
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if ((origin == null) || !allowedOrigins.contains(origin)) {
+            return false;
+        }
+        Headers headers = exchange.getResponseHeaders();
+        headers.set("Access-Control-Allow-Origin", origin);
+        headers.set("Access-Control-Expose-Headers", "ETag");
+        headers.set("Vary", "Origin");
+        if (!"OPTIONS".equals(exchange.getRequestMethod())) {
+            return false;
+        }
+        headers.set("Access-Control-Allow-Methods", "GET, HEAD, PUT");
+        headers.set("Access-Control-Allow-Headers", "Authorization, If-Match, Content-Type");
+        exchange.sendResponseHeaders(HTTP_NO_CONTENT, NO_BODY);
+        return true;
     }
 
     /**
@@ -312,9 +357,28 @@ public final class CampaignSyncServer {
     }
 
     /**
+     * @param origins a comma-separated list of web sites, or {@code null}
+     *
+     * @return the sites, without blanks or trailing slashes
+     */
+    static List<String> parseOrigins(String origins) {
+        List<String> parsed = new ArrayList<>();
+        if (origins != null) {
+            for (String origin : origins.split(",")) {
+                String trimmed = origin.trim().replaceAll("/+$", "");
+                if (!trimmed.isEmpty()) {
+                    parsed.add(trimmed);
+                }
+            }
+        }
+        return parsed;
+    }
+
+    /**
      * Runs the server until the program is stopped:
      * {@code java -cp "MekHQ.jar:lib/*" mekhq.campaign.sync.CampaignSyncServer <port or host:port> <directory>},
-     * with the token in the {@value #TOKEN_VARIABLE} environment variable. Like the other suite programs, it runs from
+     * with the token in the {@value #TOKEN_VARIABLE} environment variable and any web sites to allow in
+     * {@value #ORIGINS_VARIABLE}. Like the other suite programs, it runs from
      * the MekHQ folder, where it finds its configuration and writes its log.
      *
      * @param args the address to listen on and the directory to keep the campaign in
@@ -328,7 +392,8 @@ public final class CampaignSyncServer {
             System.exit(1);
         }
         try {
-            CampaignSyncServer server = start(ServerStatusService.parseAddress(args[0]), Path.of(args[1]), token);
+            CampaignSyncServer server = start(ServerStatusService.parseAddress(args[0]), Path.of(args[1]), token,
+                  parseOrigins(System.getenv(ORIGINS_VARIABLE)));
             Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "Campaign Sync Shutdown"));
         } catch (IOException | IllegalArgumentException exception) {
             LOGGER.fatal(exception, "[CampaignSync] Could not start");
