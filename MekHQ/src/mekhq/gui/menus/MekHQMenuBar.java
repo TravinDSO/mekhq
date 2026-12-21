@@ -112,6 +112,7 @@ import mekhq.campaign.unit.UnitAcquisitionType;
 import mekhq.campaign.universe.Faction;
 import mekhq.campaign.universe.Systems;
 import mekhq.gui.CampaignGUI;
+import mekhq.gui.CampaignSyncActions;
 import mekhq.gui.FileDialogs;
 import mekhq.gui.campaignOptions.CampaignOptionsDialog;
 import mekhq.gui.commandGeneration.CommandGenerationDialog;
@@ -237,6 +238,7 @@ public class MekHQMenuBar extends JMenuBar {
             // load the campaign
             new DataLoadingDialog(getFrame(), getApplication(), file, campaign -> {
                 if (campaign != null) {
+                    getApplication().setCampaignSyncClient(null); // a local file is not on the campaign server
                     getApplication().activateCampaign(campaign);
                 } else {
                     getFrame().setVisible(true); // return back to CampaignGUI if loading fails
@@ -249,6 +251,11 @@ public class MekHQMenuBar extends JMenuBar {
         JMenuItem menuSave = createMenuItem("menuSave.text", getGui()::saveCampaign);
         menuSave.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK));
         menuFile.add(menuSave);
+
+        menuFile.add(createMenuItem("menuPushToServer.text",
+              event -> CampaignSyncActions.push(getGui(), getApplication())));
+        menuFile.add(createMenuItem("menuPullFromServer.text",
+              event -> CampaignSyncActions.pull(getGui(), getApplication())));
 
         JMenuItem menuNew = createMenuItem("menuNew.text", event -> handleInAppNewCampaign());
         menuNew.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, InputEvent.CTRL_DOWN_MASK));
@@ -917,6 +924,7 @@ public class MekHQMenuBar extends JMenuBar {
         // start a new campaign
         new DataLoadingDialog(getFrame(), getApplication(), null, true, campaign -> {
             if (campaign != null) {
+                getApplication().setCampaignSyncClient(null); // a new campaign is not on the campaign server
                 getApplication().activateCampaign(campaign);
             } else {
                 getFrame().setVisible(true); // return back to CampaignGUI if creation fails
