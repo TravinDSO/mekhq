@@ -34,7 +34,9 @@ package mekhq.campaign.sync;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -44,6 +46,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.zip.GZIPInputStream;
 
@@ -126,5 +129,42 @@ class CampaignSyncClientTest {
     void wrongTokenIsReported() {
         CampaignSyncClient stranger = new CampaignSyncClient(serverUri, "wrong", directory.resolve("x.cpnx.gz"));
         assertThrows(IOException.class, stranger::pull);
+    }
+
+    @Test
+    void revisionIsRememberedAcrossRestarts() throws IOException {
+        Path save = directory.resolve("save.cpnx");
+        Files.write(save, CAMPAIGN_XML);
+        CampaignSyncClient gm = client("gm");
+        gm.push(save);
+        gm.pull();
+        assertFalse(gm.hasUnpushedChanges());
+
+        CampaignSyncClient restarted = client("gm");
+        assertEquals(1, restarted.getRevision());
+        assertEquals(Result.UP_TO_DATE, restarted.pull());
+    }
+
+    @Test
+    void campaignSavedAfterASyncIsUnpushedAndCanBeKeptOverTheServer() throws IOException {
+        Path save = directory.resolve("save.cpnx");
+        Files.write(save, CAMPAIGN_XML);
+        CampaignSyncClient gm = client("gm");
+        gm.push(save);
+        gm.pull();
+        CampaignSyncClient other = client("other");
+        other.pull();
+        other.push(save);
+        // The GM saves locally after their last sync (the sync is dated a minute earlier), without pulling the other push
+        Path revisionFile = gm.getLocalFile().resolveSibling("campaign.cpnx.gz.revision");
+        Files.setLastModifiedTime(revisionFile, FileTime.fromMillis(System.currentTimeMillis() - 60_000));
+
+        CampaignSyncClient restarted = client("gm");
+        assertTrue(restarted.hasUnpushedChanges());
+        assertEquals(Result.CONFLICT, restarted.push(restarted.getLocalFile()));
+        restarted.keepLocalCampaign(restarted.fetchRevision());
+        assertEquals(Result.DONE, restarted.push(restarted.getLocalFile()));
+        assertEquals(3, server.getRevision());
+        assertFalse(restarted.hasUnpushedChanges());
     }
 }
