@@ -49,8 +49,10 @@ import java.util.zip.GZIPOutputStream;
  * Connects MekHQ to a {@link CampaignSyncServer}: pulls the group's campaign into a local file, which MekHQ then loads
  * like any other save, and pushes that file back after saving.
  *
- * <p>It remembers the revision it last pulled or pushed. A push names that revision, so if someone else pushed in the
- * meantime the server refuses it with {@link Result#CONFLICT} instead of losing their work.</p>
+ * <p>It remembers the revision it last pulled or pushed, in a small file beside the local campaign, so it is still known
+ * after MekHQ restarts. A push names that revision, so if someone else pushed in the meantime the server refuses it
+ * with {@link Result#CONFLICT} instead of losing their work. A campaign saved after that file was written has changes
+ * the server doesn't have yet ({@link #hasUnpushedChanges()}).</p>
  */
 public class CampaignSyncClient {
     /** What a pull or push did. */
@@ -75,6 +77,7 @@ public class CampaignSyncClient {
     private final URI campaignUri;
     private final String token;
     private final Path localFile;
+    private final Path revisionFile;
     private long revision;
 
     /**
@@ -87,6 +90,8 @@ public class CampaignSyncClient {
         this.campaignUri = URI.create(base + CampaignSyncServer.CAMPAIGN_PATH);
         this.token = token;
         this.localFile = localFile;
+        this.revisionFile = localFile.resolveSibling(localFile.getFileName() + ".revision");
+        this.revision = readRevision(revisionFile);
     }
 
     /**
@@ -101,6 +106,29 @@ public class CampaignSyncClient {
      */
     public long getRevision() {
         return revision;
+    }
+
+    /**
+     * @return {@code true} if the local campaign was saved after it was last pulled or pushed, or was never synced
+     */
+    public boolean hasUnpushedChanges() {
+        try {
+            return Files.exists(localFile) && (!Files.exists(revisionFile)
+                                                     || (Files.getLastModifiedTime(localFile)
+                                                               .compareTo(Files.getLastModifiedTime(revisionFile)) > 0));
+        } catch (IOException exception) {
+            return true;
+        }
+    }
+
+    /**
+     * Makes the next push replace the given server revision with the local campaign, for when the player chooses
+     * to keep their copy over the server's.
+     *
+     * @param serverRevision the server's current revision, from {@link #fetchRevision()}
+     */
+    public void keepLocalCampaign(long serverRevision) {
+        revision = serverRevision;
     }
 
     /**
@@ -138,7 +166,7 @@ public class CampaignSyncClient {
             Files.copy(body, partial, StandardCopyOption.REPLACE_EXISTING);
             Files.move(partial, localFile, StandardCopyOption.REPLACE_EXISTING);
         }
-        revision = serverRevision;
+        setRevision(serverRevision);
         return Result.DONE;
     }
 
@@ -159,8 +187,28 @@ public class CampaignSyncClient {
             return Result.CONFLICT;
         }
         expect(response, HTTP_OK);
-        revision = revisionOf(response);
+        setRevision(revisionOf(response));
         return Result.DONE;
+    }
+
+    /**
+     * Records the revision the local file now matches, in memory and beside the file.
+     */
+    private void setRevision(long newRevision) throws IOException {
+        revision = newRevision;
+        Files.createDirectories(revisionFile.toAbsolutePath().getParent());
+        Files.writeString(revisionFile, Long.toString(newRevision));
+    }
+
+    /**
+     * @return the revision recorded beside a local campaign, 0 if there is none
+     */
+    private static long readRevision(Path revisionFile) {
+        try {
+            return Files.exists(revisionFile) ? Long.parseLong(Files.readString(revisionFile).trim()) : 0;
+        } catch (IOException | NumberFormatException exception) {
+            return 0;
+        }
     }
 
     /**
